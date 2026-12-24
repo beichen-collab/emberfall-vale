@@ -1,0 +1,227 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Emberfall Vale — Open World</title>
+<style>html,body{margin:0;height:100%;background:#101820;overflow:hidden;font-family:Georgia,serif}canvas{display:block;width:100vw;height:100vh;touch-action:none}</style></head>
+<body><canvas id="c"></canvas><script>
+'use strict';
+const cv=document.getElementById('c'),x=cv.getContext('2d');
+let W=0,H=0;function rs(){W=cv.width=innerWidth*devicePixelRatio;H=cv.height=innerHeight*devicePixelRatio}addEventListener('resize',rs);rs();
+const WORLD={w:3600,h:2600};
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v)),dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+let seed=12345;const rnd=()=>{seed=(seed*1103515245+12345)&0x7fffffff;return seed/0x7fffffff};
+const rr=(a,b)=>a+rnd()*(b-a);
+// ---- world generation (deterministic) ----
+const trees=[],rocks=[],flowers=[],grass=[];
+for(let i=0;i<520;i++){const px=rr(60,WORLD.w-60),py=rr(60,WORLD.h-60);if(Math.abs(py-1300)<90||Math.abs(px-1800)<90)continue;trees.push({x:px,y:py,s:rr(.7,1.5),t:rnd()})}
+for(let i=0;i<140;i++)rocks.push({x:rr(40,WORLD.w-40),y:rr(40,WORLD.h-40),s:rr(.5,1.4)});
+for(let i=0;i<700;i++)flowers.push({x:rr(20,WORLD.w-20),y:rr(20,WORLD.h-20),c:['#ffd166','#ef476f','#f8f9fa','#c77dff'][i%4]});
+for(let i=0;i<900;i++)grass.push({x:rr(0,WORLD.w),y:rr(0,WORLD.h),s:rr(.6,1.4)});
+const houses=[];for(let i=0;i<9;i++)houses.push({x:1500+(i%3)*230+rr(-30,30),y:1010+Math.floor(i/3)*200+rr(-25,25),w:120,h:95,c:['#b5654d','#8d6e63','#a1887f','#c17c60'][i%4]});
+const landmarks=[
+ {x:1800,y:1300,name:'Emberfall Village',icon:'🏠'},
+ {x:420,y:420,name:'Sunspire Tower',icon:'🗼'},
+ {x:3180,y:460,name:'Crystal Shrine',icon:'💎'},
+ {x:3300,y:2150,name:'Mist Harbor',icon:'⚓'},
+ {x:450,y:2180,name:'Old Ember Mine',icon:'⛏️'},
+ {x:1800,y:300,name:'North Gate Castle',icon:'🏰'},
+ {x:900,y:1750,name:'Whispering Grove',icon:'🌲'},
+ {x:2700,y:1500,name:'Dragon Ruins',icon:'🐉'}];
+const crystals=[];for(let i=0;i<12;i++)crystals.push({x:rr(200,WORLD.w-200),y:rr(200,WORLD.h-200),got:false});
+const coins=[];for(let i=0;i<60;i++)coins.push({x:rr(80,WORLD.w-80),y:rr(80,WORLD.h-80),got:false});
+const npcs=[
+ {x:1760,y:1240,name:'Elder Mira',c:'#7b2d8b',lines:['Welcome to Emberfall Vale, traveler.','The Ember Crystals scattered across the vale have gone dark.','Gather 5 crystals, then light the Crystal Shrine in the northeast.','Beware the slimes after dusk — and press E to talk, Space to swing.']},
+ {x:1900,y:1380,name:'Bram the Smith',c:'#8d5524',lines:['Fine sword you carry. Slimes drop coins, wolves drop more.','Level up and your blade hits harder. Simple as that.']},
+ {x:3250,y:2100,name:'Sailor June',c:'#1d7874',lines:['Mist Harbor, finest fog on the coast.','The Dragon Ruins west of here glow at night. Worth the walk.']},
+ {x:480,y:480,name:'Warden Ash',c:'#495057',lines:['Sunspire Tower. From the top you can see the whole vale.','Press M for your map, traveler.']}];
+const enemies=[];
+function spawnEnemy(){const kinds=[{k:'slime',hp:30,sp:55,dmg:6,xp:12,c:'#57cc99'},{k:'wolf',hp:55,sp:105,dmg:11,xp:25,c:'#6c757d'},{k:'goblin',hp:80,sp:80,dmg:15,xp:40,c:'#80b918'}];
+ const t=kinds[Math.floor(rnd()*3)];enemies.push({...t,maxhp:t.hp,x:rr(150,WORLD.w-150),y:rr(150,WORLD.h-150),vx:0,vy:0,hit:0,atk:0})}
+for(let i=0;i<26;i++)spawnEnemy();
+// ---- player & state ----
+const P={x:1800,y:1420,vx:0,vy:0,hp:100,maxhp:100,lv:1,xp:0,coins:0,crystals:0,face:1,swing:0,mounted:false,dead:false};
+let state='title',timeOfDay=.32,quest=0,dialog=null,mapOpen=false,msg='',msgT=0,kills=0,shake=0;
+const quests=['Talk to Elder Mira in the village (E)','Gather 5 Ember Crystals 💎','Light the Crystal Shrine (northeast)','Defeat 10 monsters','Return to Elder Mira — Vale restored!'];
+const keys={};addEventListener('keydown',e=>{keys[e.key.toLowerCase()]=true;
+ if(state==='title'&&(e.key==='Enter'||e.key===' '))state='play';
+ if(e.key.toLowerCase()==='m')mapOpen=!mapOpen;
+ if(e.key.toLowerCase()==='e')interact();
+ if(e.key===' ')swing();
+ if(e.key.toLowerCase()==='f')toggleMount();
+ if(P.dead&&e.key==='Enter')respawn();e.preventDefault()});
+addEventListener('keyup',e=>keys[e.key.toLowerCase()]=false);
+// touch joystick
+let joy=null;const btns=[];
+cv.addEventListener('touchstart',e=>{if(state==='title'){state='play';return}for(const t of e.changedTouches){if(t.clientX<innerWidth/2)joy={id:t.identifier,x0:t.clientX,y0:t.clientY,dx:0,dy:0};else swing()}e.preventDefault()},{passive:false});
+cv.addEventListener('touchmove',e=>{for(const t of e.changedTouches)if(joy&&t.identifier===joy.id){joy.dx=clamp((t.clientX-joy.x0)/50,-1,1);joy.dy=clamp((t.clientY-joy.y0)/50,-1,1)}e.preventDefault()},{passive:false});
+cv.addEventListener('touchend',e=>{for(const t of e.changedTouches)if(joy&&t.identifier===joy.id)joy=null});
+cv.addEventListener('mousedown',()=>{if(state==='title')state='play';else swing()});
+// ---- audio (synthesized, no files) ----
+let AC=null;function beep(f,d=.12,type='sine',g=.05){try{AC=AC||new(window.AudioContext||window.webkitAudioContext)();const o=AC.createOscillator(),v=AC.createGain();o.type=type;o.frequency.value=f;v.gain.setValueAtTime(g,AC.currentTime);v.gain.exponentialRampToValueAtTime(.001,AC.currentTime+d);o.connect(v).connect(AC.destination);o.start();o.stop(AC.currentTime+d)}catch(e){}}
+function say(m){msg=m;msgT=3.5}
+function swing(){if(state!=='play'||P.swing>0||dialog)return;P.swing=.28;beep(320,.08,'triangle',.03);
+ for(const e of enemies){if(dist(P,e)<95){e.hp-=14+P.lv*4;e.hit=.2;e.vx+=(e.x-P.x)*3;e.vy+=(e.y-P.y)*3;beep(180,.1,'square',.04);
+  if(e.hp<=0){kills++;P.coins+=e.k==='wolf'?8:5;gainXp(e.xp);say('Defeated '+e.k+'! +'+e.xp+' XP');Object.assign(e,{hp:e.maxhp,x:rr(150,WORLD.w-150),y:rr(150,WORLD.h-150)});
+   if(quest===3&&kills>=10){quest=4;say('Quest updated: return to Elder Mira')}}}}}
+function gainXp(n){P.xp+=n;if(P.xp>=P.lv*60){P.xp=0;P.lv++;P.maxhp+=20;P.hp=P.maxhp;say('Level up! You are level '+P.lv);beep(660,.3,'sine',.06);setTimeout(()=>beep(880,.3),120)}}
+function toggleMount(){P.mounted=!P.mounted;say(P.mounted?'Mounted Ember, your horse 🐴 (F to dismount)':'Dismounted');beep(440,.15)}
+function respawn(){P.hp=P.maxhp;P.x=1800;P.y=1420;P.dead=false;say('You wake in Emberfall Village')}
+function interact(){if(dialog){dialog.i++;if(dialog.i>=dialog.npc.lines.length){if(dialog.npc.name==='Elder Mira'){if(quest===0){quest=1;say('Quest: gather 5 Ember Crystals')}else if(quest===4){quest=5;P.coins+=100;say('🏆 The vale is restored! +100 coins. Free roam unlocked.')}}dialog=null}return}
+ for(const n of npcs)if(dist(P,n)<80){dialog={npc:n,i:0};beep(520,.1);return}
+ const shrine=landmarks[2];if(dist(P,shrine)<110&&quest===2){quest=3;say('✨ The shrine blazes with light! Now defeat 10 monsters ('+kills+'/10)');beep(784,.5,'sine',.07);return}
+ say('Nothing here. Explore the vale!')}
+// screenshot staging (?shot=1|2|3) — real game state, posed for the cover shots
+const shot=new URLSearchParams(location.search).get('shot');
+if(shot){state='play';if(shot==='1'){P.x=1800;P.y=1450;quest=1;P.crystals=2;P.coins=35}
+ if(shot==='2'){P.x=2950;P.y=620;quest=2;P.crystals=5;P.lv=3;P.coins=120;timeOfDay=.78}
+ if(shot==='3'){P.x=2650;P.y=1520;quest=3;P.lv=4;P.mounted=true;P.coins=210;timeOfDay=.55;mapOpen=false}}
+// ---- update ----
+let last=performance.now();
+function update(dt){if(state!=='play')return;timeOfDay=(timeOfDay+dt/240)%1;msgT-=dt;P.swing=Math.max(0,P.swing-dt);shake=Math.max(0,shake-dt*8);
+ if(dialog||mapOpen||P.dead)return;
+ let dx=(keys['d']||keys['arrowright']?1:0)-(keys['a']||keys['arrowleft']?1:0);
+ let dy=(keys['s']||keys['arrowdown']?1:0)-(keys['w']||keys['arrowup']?1:0);
+ if(joy){dx=joy.dx;dy=joy.dy}
+ const sp=(P.mounted?430:235)*(keys['shift']?1.45:1),m=Math.hypot(dx,dy)||1;
+ if(dx||dy){P.x=clamp(P.x+dx/m*sp*dt,30,WORLD.w-30);P.y=clamp(P.y+dy/m*sp*dt,30,WORLD.h-30);P.face=dx<0?-1:dx>0?1:P.face;P.moving=true}else P.moving=false;
+ for(const c of crystals)if(!c.got&&dist(P,c)<42){c.got=true;P.crystals++;gainXp(20);beep(1046,.25,'sine',.06);say('💎 Ember Crystal '+P.crystals+'/12');
+  if(quest===1&&P.crystals>=5){quest=2;say('Quest updated: light the Crystal Shrine (northeast)')}}
+ for(const c of coins)if(!c.got&&dist(P,c)<34){c.got=true;P.coins++;beep(1320,.08,'sine',.03)}
+ const night=timeOfDay>.72||timeOfDay<.22;
+ for(const e of enemies){e.hit-=dt;e.atk-=dt;const d=dist(P,e);
+  if(d<330){const s=e.sp*(night?1.25:1);e.vx+=(P.x-e.x)/d*s*dt*3;e.vy+=(P.y-e.y)/d*s*dt*3}
+  else{e.vx+=rr(-30,30)*dt;e.vy+=rr(-30,30)*dt}
+  e.vx*=.9;e.vy*=.9;e.x=clamp(e.x+e.vx*dt,30,WORLD.w-30);e.y=clamp(e.y+e.vy*dt,30,WORLD.h-30);
+  if(d<46&&e.atk<=0){e.atk=1;P.hp-=e.dmg;shake=3;beep(120,.2,'sawtooth',.05);if(P.hp<=0){P.hp=0;P.dead=true;say('You fell… press Enter to wake in the village')}}}
+ if(P.hp<P.maxhp&&!night)P.hp=Math.min(P.maxhp,P.hp+dt*1.2)}
+// ---- drawing helpers ----
+function circle(px,py,r,c){x.fillStyle=c;x.beginPath();x.arc(px,py,r,0,7);x.fill()}
+function text(t,px,py,size=16,c='#fff',align='left',bold=false){x.fillStyle=c;x.font=(bold?'bold ':'')+size+'px Georgia';x.textAlign=align;x.fillText(t,px,py)}
+function drawChar(px,py,c,face,scale=1,moving=false){const bob=moving?Math.sin(performance.now()/90)*2:0;
+ x.fillStyle='rgba(0,0,0,.25)';x.beginPath();x.ellipse(px,py+16*scale,13*scale,5*scale,0,0,7);x.fill();
+ x.fillStyle=c;x.fillRect(px-9*scale,py-6*scale+bob,18*scale,22*scale); // cloak
+ circle(px,py-16*scale+bob,10*scale,'#f2c79b'); // head
+ x.fillStyle='#5b3a1e';x.beginPath();x.arc(px,py-19*scale+bob,10*scale,Math.PI,0);x.fill(); // hair
+ x.fillStyle='#222';x.fillRect(px+face*3*scale-1,py-17*scale+bob,3,3)}
+function draw(){const dpr=devicePixelRatio;x.setTransform(dpr,0,0,dpr,0,0);
+ const vw=innerWidth,vh=innerHeight;
+ const camX=clamp(P.x-vw/2,0,Math.max(0,WORLD.w-vw))+(shake?rr(-shake,shake):0);
+ const camY=clamp(P.y-vh/2,0,Math.max(0,WORLD.h-vh))+(shake?rr(-shake,shake):0);
+ const sx=wx=>wx-camX,sy=wy=>wy-camY;
+ // terrain
+ const g=x.createLinearGradient(0,0,0,vh);g.addColorStop(0,'#79b657');g.addColorStop(1,'#5da24a');x.fillStyle=g;x.fillRect(0,0,vw,vh);
+ // biome patches
+ circle(sx(600),sy(600),520,'rgba(46,125,50,.35)');circle(sx(3150),sy(500),480,'rgba(180,220,255,.30)');
+ circle(sx(450),sy(2150),460,'rgba(120,90,60,.35)');circle(sx(2700),sy(1500),420,'rgba(90,60,110,.28)');
+ // river
+ x.strokeStyle='#4dabf7';x.lineWidth=64;x.lineCap='round';x.beginPath();x.moveTo(sx(-50),sy(820));
+ x.bezierCurveTo(sx(900),sy(700),sx(1600),sy(980),sx(2400),sy(820));x.bezierCurveTo(sx(3000),sy(700),sx(3400),sy(900),sx(3650),sy(780));x.stroke();
+ x.strokeStyle='rgba(255,255,255,.35)';x.lineWidth=6;x.stroke();
+ // roads (the route across the vale)
+ x.strokeStyle='#c9a86a';x.lineWidth=44;x.beginPath();x.moveTo(sx(1800),sy(80));x.lineTo(sx(1800),sy(2520));x.stroke();
+ x.beginPath();x.moveTo(sx(80),sy(1300));x.lineTo(sx(3520),sy(1300));x.stroke();
+ x.strokeStyle='rgba(255,255,255,.5)';x.lineWidth=3;x.setLineDash([18,22]);
+ x.beginPath();x.moveTo(sx(1800),sy(80));x.lineTo(sx(1800),sy(2520));x.moveTo(sx(80),sy(1300));x.lineTo(sx(3520),sy(1300));x.stroke();x.setLineDash([]);
+ for(const f of flowers)if(Math.abs(sx(f.x))<vw+20)circle(sx(f.x),sy(f.y),3,f.c);
+ x.strokeStyle='rgba(40,110,40,.6)';x.lineWidth=2;for(const t of grass){const px=sx(t.x),py=sy(t.y);if(px<-20||px>vw+20||py<-20||py>vh+20)continue;
+  x.beginPath();x.moveTo(px,py);x.lineTo(px-3,py-9*t.s);x.moveTo(px+3,py);x.lineTo(px+5,py-11*t.s);x.stroke()}
+ for(const r of rocks){const px=sx(r.x),py=sy(r.y);if(px<-60||px>vw+60)continue;circle(px,py,16*r.s,'#868e96');circle(px-5,py-5,10*r.s,'#adb5bd')}
+ // houses
+ for(const h of houses){const px=sx(h.x),py=sy(h.y);if(px<-200||px>vw+200||py<-200||py>vh+200)continue;
+  x.fillStyle='rgba(0,0,0,.2)';x.fillRect(px+6,py+8,h.w,h.h);x.fillStyle='#f1e3c6';x.fillRect(px,py,h.w,h.h);
+  x.fillStyle=h.c;x.beginPath();x.moveTo(px-12,py);x.lineTo(px+h.w/2,py-52);x.lineTo(px+h.w+12,py);x.closePath();x.fill();
+  x.fillStyle='#6d4c2f';x.fillRect(px+h.w/2-14,py+h.h-44,28,44);x.fillStyle='#ffe08a';x.fillRect(px+16,py+24,22,22);x.fillRect(px+h.w-38,py+24,22,22)}
+ // landmarks
+ for(const L of landmarks){const px=sx(L.x),py=sy(L.y);if(px<-260||px>vw+260||py<-260||py>vh+260)continue;
+  if(L.name.includes('Tower')||L.name.includes('Castle')){x.fillStyle='#9aa5b1';x.fillRect(px-42,py-150,84,150);x.fillStyle='#7d8590';
+   for(let i=0;i<4;i++)x.fillRect(px-42+i*22,py-172,16,24);x.fillStyle='#c92a2a';x.beginPath();x.moveTo(px,py-205);x.lineTo(px+44,py-188);x.lineTo(px,py-172);x.fill();
+   x.fillStyle='#343a40';x.fillRect(px-15,py-58,30,58);x.fillStyle='#ffe08a';x.fillRect(px-9,py-120,18,24)}
+  else if(L.name.includes('Shrine')){const glow=quest>=3?'#ffd43b':'#74c0fc';circle(px,py-40,54,'rgba(116,192,252,.25)');
+   x.fillStyle=glow;x.beginPath();x.moveTo(px,py-120);x.lineTo(px+34,py-30);x.lineTo(px,py+16);x.lineTo(px-34,py-30);x.closePath();x.fill();
+   x.fillStyle='rgba(255,255,255,.7)';x.beginPath();x.moveTo(px,py-120);x.lineTo(px+16,py-30);x.lineTo(px,py+16);x.closePath();x.fill()}
+  else if(L.name.includes('Harbor')){x.fillStyle='#8d6e63';x.fillRect(px-90,py,180,18);x.fillStyle='#6d4c2f';x.fillRect(px-30,py-70,14,80);
+   x.fillStyle='#fff';x.beginPath();x.moveTo(px-16,py-68);x.lineTo(px+52,py-20);x.lineTo(px-16,py-20);x.fill();
+   x.fillStyle='#a0522d';x.beginPath();x.moveTo(px-70,py+16);x.lineTo(px+70,py+16);x.lineTo(px+44,py+44);x.lineTo(px-44,py+44);x.fill()}
+  else if(L.name.includes('Mine')){x.fillStyle='#6c5849';x.beginPath();x.moveTo(px-110,py+30);x.lineTo(px,py-120);x.lineTo(px+110,py+30);x.fill();
+   x.fillStyle='#212529';x.beginPath();x.arc(px,py+28,42,Math.PI,0);x.fill();x.fillRect(px-42,py+28,84,6)}
+  else if(L.name.includes('Ruins')){x.fillStyle='#8e9aaf';for(let i=0;i<5;i++){const hgt=70+((i*37)%60);x.fillRect(px-100+i*46,py-hgt,26,hgt)}
+   circle(px+10,py-96,17,'#e599f7');text('🐉',px+10,py-88,30,'#fff','center')}
+  else if(L.name.includes('Grove')){for(let i=0;i<7;i++){const a=i/7*6.28;circle(px+Math.cos(a)*72,py+Math.sin(a)*52,30,'#2b8a3e')}circle(px,py,38,'#37b24d')}
+  text(L.icon+' '+L.name,px,py+58,15,'rgba(255,255,255,.95)','center',true)}
+ // quest marker
+ const target=quest===0||quest===4?npcs[0]:quest===2?landmarks[2]:null;
+ if(target){const px=sx(target.x),py=sy(target.y)-95+Math.sin(performance.now()/300)*7;
+  text('▼',px,py,30,'#ffd43b','center',true)}
+ // pickups
+ for(const c of coins)if(!c.got){const px=sx(c.x),py=sy(c.y);if(px<-30||px>vw+30)continue;circle(px,py,8,'#ffd43b');circle(px,py,5,'#fab005')}
+ for(const c of crystals)if(!c.got){const px=sx(c.x),py=sy(c.y)+Math.sin(performance.now()/400+c.x)*4;if(px<-40||px>vw+40)continue;
+  circle(px,py,24,'rgba(255,170,0,.28)');x.fillStyle='#ff922b';x.beginPath();x.moveTo(px,py-20);x.lineTo(px+12,py);x.lineTo(px,py+18);x.lineTo(px-12,py);x.fill()}
+ // trees (sorted-ish, drawn before actors)
+ for(const t of trees){const px=sx(t.x),py=sy(t.y);if(px<-80||px>vw+80||py<-100||py>vh+80)continue;
+  x.fillStyle='#6d4c2f';x.fillRect(px-4*t.s,py,8*t.s,20*t.s);
+  circle(px,py-22*t.s,26*t.s,t.t>.8?'#e8590c':'#2f9e44');circle(px-16*t.s,py-8*t.s,18*t.s,'#37b24d');circle(px+16*t.s,py-8*t.s,18*t.s,'#2b8a3e')}
+ // npcs & enemies & player
+ for(const n of npcs){drawChar(sx(n.x),sy(n.y),n.c,1,1);text(n.name,sx(n.x),sy(n.y)-38,13,'#fff','center',true);
+  if(dist(P,n)<80)text('[E] Talk',sx(n.x),sy(n.y)+38,14,'#ffd43b','center',true)}
+ for(const e of enemies){const px=sx(e.x),py=sy(e.y);if(px<-70||px>vw+70||py<-70||py>vh+70)continue;
+  const c=e.hit>0?'#ff6b6b':e.c;
+  if(e.k==='slime'){x.fillStyle=c;x.beginPath();x.ellipse(px,py,22,17+Math.sin(performance.now()/200+e.x)*3,0,0,7);x.fill();
+   circle(px-7,py-4,3,'#212529');circle(px+7,py-4,3,'#212529')}
+  else{drawChar(px,py,c,1,e.k==='goblin'?.95:1.05,true);if(e.k==='wolf')text('🐺',px,py-30,20,'#fff','center')}
+  x.fillStyle='rgba(0,0,0,.5)';x.fillRect(px-22,py-46,44,6);x.fillStyle='#51cf66';x.fillRect(px-22,py-46,44*clamp(e.hp/e.maxhp,0,1),6)}
+ const px=sx(P.x),py=sy(P.y);
+ if(P.mounted){text('🐴',px,py+8,52,'#fff','center');drawChar(px,py-26,'#1971c2',P.face,1,false)}
+ else drawChar(px,py,'#1971c2',P.face,1.1,P.moving);
+ if(P.swing>0){x.strokeStyle='rgba(255,255,255,.9)';x.lineWidth=5;x.beginPath();
+  x.arc(px,py-8,52,P.face>0?-1.1:2.2,P.face>0?.7:4,P.face<0);x.stroke()}
+ // day/night tint
+ const nightA=clamp(Math.sin((timeOfDay-.25)*Math.PI*2)*-.5+.28,0,.55);
+ if(nightA>0){x.fillStyle='rgba(10,16,60,'+nightA+')';x.fillRect(0,0,vw,vh);
+  const lg=x.createRadialGradient(px,py,10,px,py,190);lg.addColorStop(0,'rgba(255,210,120,.35)');lg.addColorStop(1,'rgba(255,210,120,0)');
+  x.fillStyle=lg;x.fillRect(px-190,py-190,380,380)}
+ if(state==='title'){x.fillStyle='rgba(8,18,32,.55)';x.fillRect(0,0,vw,vh);
+  text('🌄 EMBERFALL VALE',vw/2,vh*.34,Math.min(64,vw/12),'#ffd43b','center',true);
+  text('An open-world adventure — explore, quest, battle, ride',vw/2,vh*.34+44,20,'#e7f5ff','center');
+  text('WASD / Arrows move · Shift run · Space swing · E talk · F horse · M map',vw/2,vh*.34+86,17,'#ced4da','center');
+  text('▶  Click or press Enter to play',vw/2,vh*.34+140,24,'#fff','center',true);return}
+ // HUD
+ x.fillStyle='rgba(10,20,30,.62)';x.beginPath();x.roundRect(14,14,300,104,12);x.fill();
+ text('❤️ HP '+Math.ceil(P.hp)+'/'+P.maxhp,28,42,17,'#fff','left',true);
+ x.fillStyle='#495057';x.fillRect(28,50,260,13);x.fillStyle='#fa5252';x.fillRect(28,50,260*clamp(P.hp/P.maxhp,0,1),13);
+ text('⭐ Lv '+P.lv+'   🪙 '+P.coins+'   💎 '+P.crystals+'/12   ⚔️ '+kills,28,88,16,'#ffe8a3','left',true);
+ const clock=timeOfDay<.25?'🌙 Night':timeOfDay<.45?'🌅 Morning':timeOfDay<.68?'☀️ Day':'🌇 Dusk';
+ text(clock,28,110,14,'#ced4da');
+ // quest tracker
+ x.fillStyle='rgba(10,20,30,.62)';x.beginPath();x.roundRect(vw-356,14,342,64,12);x.fill();
+ text('📜 QUEST',vw-340,40,14,'#ffd43b','left',true);
+ text(quest<5?quests[quest]:'🏆 Vale restored — free roam!',vw-340,64,15,'#fff');
+ // minimap
+ const mm=150,mx=vw-mm-16,my=vh-mm-16;
+ x.fillStyle='rgba(20,50,30,.85)';x.beginPath();x.roundRect(mx,my,mm,mm,10);x.fill();
+ x.strokeStyle='#c9a86a';x.lineWidth=3;x.beginPath();
+ x.moveTo(mx+mm/2,my+4);x.lineTo(mx+mm/2,my+mm-4);x.moveTo(mx+4,my+mm/2);x.lineTo(mx+mm-4,my+mm/2);x.stroke();
+ for(const L of landmarks)circle(mx+L.x/WORLD.w*mm,my+L.y/WORLD.h*mm,3.5,'#ffd43b');
+ for(const c of crystals)if(!c.got)circle(mx+c.x/WORLD.w*mm,my+c.y/WORLD.h*mm,2.5,'#ff922b');
+ circle(mx+P.x/WORLD.w*mm,my+P.y/WORLD.h*mm,5,'#fff');circle(mx+P.x/WORLD.w*mm,my+P.y/WORLD.h*mm,3,'#1971c2');
+ text('🗺️ Vale Map (M)',mx+mm/2,my-8,13,'#fff','center',true);
+ if(msgT>0){x.fillStyle='rgba(10,20,30,.75)';const w=x.measureText(msg).width+180;
+  x.beginPath();x.roundRect(vw/2-w/2,vh-92,w,42,10);x.fill();text(msg,vw/2,vh-64,18,'#ffe8a3','center',true)}
+ if(dialog){x.fillStyle='rgba(12,22,36,.92)';x.beginPath();x.roundRect(vw/2-330,vh-190,660,130,14);x.fill();
+  x.strokeStyle='#ffd43b';x.lineWidth=2;x.stroke();
+  text(dialog.npc.name,vw/2-300,vh-152,18,'#ffd43b','left',true);
+  text(dialog.npc.lines[dialog.i],vw/2-300,vh-118,17,'#fff');
+  text('[E] Continue ▸',vw/2+300,vh-78,14,'#adb5bd','right')}
+ if(mapOpen){x.fillStyle='rgba(8,16,28,.9)';x.fillRect(0,0,vw,vh);
+  const mw=Math.min(vw*.82,980),mh=mw*WORLD.h/WORLD.w,ox=(vw-mw)/2,oy=(vh-mh)/2;
+  x.fillStyle='#3d7a3a';x.beginPath();x.roundRect(ox,oy,mw,mh,14);x.fill();
+  x.strokeStyle='#c9a86a';x.lineWidth=7;x.beginPath();x.moveTo(ox+mw/2,oy);x.lineTo(ox+mw/2,oy+mh);
+  x.moveTo(ox,oy+mh/2);x.lineTo(ox+mw,oy+mh/2);x.stroke();
+  x.strokeStyle='#4dabf7';x.lineWidth=10;x.beginPath();x.moveTo(ox,oy+mh*.32);x.bezierCurveTo(ox+mw*.4,oy+mh*.26,ox+mw*.65,oy+mh*.38,ox+mw,oy+mh*.3);x.stroke();
+  for(const L of landmarks){const lx=ox+L.x/WORLD.w*mw,ly=oy+L.y/WORLD.h*mh;circle(lx,ly,7,'#ffd43b');
+   text(L.icon+' '+L.name,lx,ly-14,15,'#fff','center',true)}
+  circle(ox+P.x/WORLD.w*mw,oy+P.y/WORLD.h*mh,9,'#fff');text('🧭 YOU',ox+P.x/WORLD.w*mw,oy+P.y/WORLD.h*mh-18,16,'#fff','center',true);
+  text('🗺️ EMBERFALL VALE — press M to close',vw/2,oy-22,24,'#ffd43b','center',true)}
+ if(P.dead){x.fillStyle='rgba(40,0,0,.6)';x.fillRect(0,0,vw,vh);
+  text('💀 You fell in the vale',vw/2,vh/2,44,'#ff8787','center',true);
+  text('Press Enter to wake in Emberfall Village',vw/2,vh/2+48,20,'#fff','center')}}
+function loop(now){const dt=Math.min(.05,(now-last)/1000);last=now;update(dt);draw();requestAnimationFrame(loop)}
+requestAnimationFrame(loop);
+</script></body></html>
