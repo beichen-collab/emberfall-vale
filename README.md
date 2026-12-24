@@ -6,7 +6,7 @@
 
 [Enter this bounty on make.fun](https://make.fun/bounty/best-open-world-game-20261224-0000)
 
-A complete, original open-world adventure that plays offline in a desktop browser from static files — no network requests, no dependencies, one HTML file.
+A complete, original open-world adventure that plays offline in any modern browser from static files — no network requests, no dependencies, one HTML file. Best with sound on.
 
 ## The world
 Cross a 3600×2600 vale on foot or on horseback: Emberfall Village, Sunspire Tower, the Crystal Shrine, Mist Harbor, the Old Ember Mine, North Gate Castle, Whispering Grove and the Dragon Ruins, linked by roads and a river, with forests, meadows and biome regions.
